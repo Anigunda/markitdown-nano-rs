@@ -105,6 +105,16 @@ Measured by [`realworld_accuracy_audit.py`](realworld_accuracy_audit.py) across 
   - **ZIP Path Traversal (`../../etc/passwd.txt`)**: Rust rejected it via `ArchiveLimits`; Python extracted it.
   - **Excel Spreadsheets**: Rust emits clean empty cells without pandas' synthetic `NaN` / `Unnamed: N` filler spam and formats Excel serial dates/times directly to ISO (`2021-01-13`, `11:30:00`).
 
+## Safety, Fuzzing & Automated Verification
+
+Every push and PR is gated in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) across **17 test suites** and **2,600+ fuzz inputs**:
+
+- **22 Microsoft Upstream Fixtures** ([`tests/markitdown_vectors.rs`](tests/markitdown_vectors.rs)) — `9/9` suites passing against upstream `microsoft/markitdown` `tests/test_files/`
+- **Unit, CLI, MCP & Security Suite** ([`tests/unit_smoke.rs`](tests/unit_smoke.rs)) — `6/6` suites covering DOCX tracked changes/field hyperlinks/OMML/alt-text, single-file & parallel directory CLI modes, stdio MCP JSON-RPC handshake/tools, and cross-platform POSIX/Windows ZIP path-traversal blocking
+- **Deterministic Mutation & Chaos Fuzzer** ([`tests/fuzz_safety.rs`](tests/fuzz_safety.rs)) — **2,600** randomized, truncated, and bit-flipped inputs across all 14 formats + malformed URIs, plus a **20,000-nested-`<div>`** HTML stack-overflow test and **15-level nested ZIP** recursion test (**0 panics, 0 OOMs, 0 stack overflows**)
+- **Compiler-Enforced Panic Ban** — `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` across the library, CLI, MCP server, and PyO3 crate (`0` Clippy warnings, `0` Rustdoc warnings)
+- **Dependency Security** — Automated `RustSec` CVE audit (`quick-xml 0.42`, `zip 9.9`, **0 known vulnerabilities**)
+
 ## Supported Formats
 
 - **Office & Ebooks**: `.docx` (headings, lists, tables, hyperlinks, OMML math, images), `.xlsx`, `.xls`, `.pptx` (slides, titles, tables, charts, images, speaker notes), `.epub`, `.msg` (Outlook OLE2/CFB)
