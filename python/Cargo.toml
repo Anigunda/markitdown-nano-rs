@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Drop-in native Rust Python bindings for markitdown-nano-rs (PyO3 + Rayon, GIL-free)"
 license = "MIT"
+repository = "https://github.com/Anigunda/markitdown-nano-rs"
 
 [lib]
 name = "markitdown_nano"

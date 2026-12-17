@@ -5,6 +5,44 @@ A blazing-fast, single-binary **Rust** port of [Microsoft MarkItDown](https://gi
 1. **Stage 1 (`nanolize` → Python `markitdown-nano`)**: Distilled `microsoft/markitdown` from **44 files / 8,606 LOC / 66,716 tokens** down to **17 files / 3,339 LOC / 35,189 tokens (−47.3%)**, verified against **26/26 frozen `nanolize` checks** + fresh-venv installation.
 2. **Stage 2 (`markitdown-nano-rs` in Rust)**: Ported the distilled nano core to pure native Rust — compiling to a **6.0 MB** zero-dependency CLI binary (with **automatic multi-core batch/folder conversion** + **built-in stdio MCP server**) AND a **2.5 MB** drop-in **`abi3-py39` Python wheel** (`PyO3` + `Rayon`, GIL-free) that hits **1,092.7 MB/s (202× faster than Python)** directly inside Python.
 
+## Install
+
+### Python (drop-in PyO3 wheel, Python 3.9+, zero dependencies)
+
+```bash
+pip install markitdown-nano-rs
+```
+
+```python
+from markitdown_nano import MarkItDown
+
+md = MarkItDown()
+res = md.convert("report.docx")
+print(res.markdown)
+
+# Multi-core parallel batch conversion (releases the GIL across all CPU cores)
+results = md.convert_batch(["a.docx", "b.xlsx", "c.pptx", "d.pdf"])
+```
+
+### Prebuilt CLI Binary (macOS / Linux / Windows)
+
+Download the prebuilt binary + `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Anigunda/markitdown-nano-rs/releases/latest), or install in one line on macOS / Linux:
+
+```bash
+# macOS (arm64/x86_64) & Linux (x86_64 musl / arm64)
+VER="v0.1.0"
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)  TARGET="aarch64-apple-darwin" ;;
+  Darwin-x86_64) TARGET="x86_64-apple-darwin" ;;
+  Linux-x86_64)  TARGET="x86_64-unknown-linux-musl" ;;
+  Linux-aarch64) TARGET="aarch64-unknown-linux-gnu" ;;
+esac
+curl -sSfL "https://github.com/Anigunda/markitdown-nano-rs/releases/download/${VER}/markitdown-nano-rs-${VER}-${TARGET}.tar.gz" | tar xz markitdown
+./markitdown --help
+```
+
+*(Prefer building locally? See [Build from Source](#build-from-source) below.)*
+
 ## Headline Comparison
 
 | Metric | Original `markitdown` (Python) | `markitdown-nano` (Python) | `markitdown-nano-rs` (Rust / PyO3) | Delta vs Original |
@@ -123,28 +161,26 @@ Every push and PR is gated in [`.github/workflows/ci.yml`](.github/workflows/ci.
 - **Structured Text & Archives**: `.csv` (auto-detects UTF-8, Shift-JIS/CP932, etc.), `.ipynb`, `.json` (UTF-8-first with late non-ASCII support), `.txt`, `.md`, recursive `.zip` (with `ArchiveLimits` zip-bomb & path-traversal protection)
 - **URIs & Stdin**: `file://`, `data:`, stdin piping, and `--keep-data-uris`
 
-## Build & Usage
+## CLI Usage
 
 ```bash
-cargo build --release
-
 # Convert a single file to stdout (zero thread-pool overhead, ~3-5 ms)
-./target/release/markitdown document.docx
+markitdown document.docx
 
 # Write a single output file
-./target/release/markitdown presentation.pptx -o slides.md
+markitdown presentation.pptx -o slides.md
 
 # Convert an entire folder (or multiple folders/files) in parallel across all CPU cores automatically
-./target/release/markitdown ./docs/ -o ./markdown_out/
+markitdown ./docs/ -o ./markdown_out/
 
 # Convert multiple folders/files with an explicit thread cap (-j) or quiet summary (-q)
-./target/release/markitdown ./reports/ ./slides/ -o ./out/ -j 4
+markitdown ./reports/ ./slides/ -o ./out/ -j 4
 
 # Preserve full base64 data URIs
-./target/release/markitdown document.docx --keep-data-uris
+markitdown document.docx --keep-data-uris
 
 # Pipe from stdin with extension hint
-cat data.csv | ./target/release/markitdown -x .csv
+cat data.csv | markitdown -x .csv
 ```
 
 ## Built-In Zero-Python MCP Server (`markitdown --mcp`)
@@ -168,12 +204,7 @@ Exposes two tools:
 
 ## Drop-In Python Bindings (PyO3 + Rayon, GIL-Free)
 
-Build the **2.5 MB** `abi3-py39` wheel (works on Python 3.9–3.14+ with zero dependencies):
-
-```bash
-cd python && maturin build --release
-pip install target/wheels/markitdown_nano_rs-*.whl
-```
+Install prebuilt wheels via `pip install markitdown-nano-rs` (Python 3.9–3.14+, zero dependencies):
 
 ```python
 from markitdown_nano import MarkItDown
@@ -186,6 +217,18 @@ print(res.markdown)      # or res.text_content
 
 # Multi-core parallel batch conversion directly inside Python (1,093 MB/s on 416 real HF Office/IPYNB docs)
 results = md.convert_batch(["a.docx", "b.xlsx", "c.pptx", "d.pdf"])
+```
+
+## Build from Source
+
+```bash
+# CLI binary
+cargo build --release
+./target/release/markitdown --help
+
+# Python wheel locally (requires maturin)
+cd python && maturin build --release
+pip install target/wheels/markitdown_nano_rs-*.whl
 ```
 
 ## Architecture (`src/` + `python/`)

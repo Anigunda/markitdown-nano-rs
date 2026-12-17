@@ -1,0 +1,244 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Pre-Release Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout upstream microsoft/markitdown test vectors
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/markitdown
+          path: upstream-markitdown
+          sparse-checkout: packages/markitdown/tests/test_files
+          sparse-checkout-cone-mode: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path python/Cargo.toml -- --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --manifest-path python/Cargo.toml -- -D warnings
+      - name: Run full test & fuzz suite
+        env:
+          MARKITDOWN_TEST_FILES: ${{ github.workspace }}/upstream-markitdown/packages/markitdown/tests/test_files
+        run: cargo test --locked
+
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools (Linux musl static target)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build stripped release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package CLI archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          ARCHIVE="markitdown-nano-rs-${VERSION}-${{ matrix.target }}.tar.gz"
+          mkdir -p staging dist-cli
+          cp "target/${{ matrix.target }}/release/markitdown" README.md LICENSE staging/
+          tar czf "dist-cli/${ARCHIVE}" -C staging .
+          ls -lh "dist-cli/${ARCHIVE}"
+
+      - name: Package CLI archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Version = $env:GITHUB_REF_NAME
+          $Archive = "markitdown-nano-rs-$Version-${{ matrix.target }}.zip"
+          New-Item -ItemType Directory -Force -Path staging, dist-cli | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/markitdown.exe", "README.md", "LICENSE" staging/
+          Compress-Archive -Path staging/* -DestinationPath "dist-cli/$Archive"
+          Get-Item "dist-cli/$Archive"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist-cli/*
+
+  build-wheels:
+    name: Build PyO3 Wheel (${{ matrix.target }})
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          command: build
+          args: --release --out dist
+          manylinux: ${{ matrix.manylinux }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.target }}
+          path: python/dist/*.whl
+
+  build-sdist:
+    name: Build Python sdist
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: python/dist/*.tar.gz
+
+  publish-release:
+    name: Create GitHub Release & SHA256SUMS
+    needs: [build-cli, build-wheels, build-sdist]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all CLI, wheel, and sdist artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: release-assets/*
+          body: |
+            ## markitdown-nano-rs ${{ github.ref_name }}
+
+            Blazing-fast native Rust port of [Microsoft MarkItDown](https://github.com/microsoft/markitdown) (distilled via NVIDIA `nanolize`) — **6.0 MB CLI binary** (with auto-parallel folder conversion + built-in `--mcp` stdio server) and **2.5 MB drop-in `abi3-py39` Python wheel**.
+
+            ### Headline Benchmarks (Apple Silicon, Real Hugging Face Corpora)
+            - **108.3× faster** 12-format CLI batch (`6,300.9 ms → 58.2 ms`)
+            - **174.6× faster (`936 MB/s`)** auto-parallel CLI on 416 real HF Office/IPYNB files (207.8 MB: `38.41 s → 0.22 s`)
+            - **202.0× faster (`1,093 MB/s`)** GIL-free PyO3 `.convert_batch()` directly inside Python (`38.41 s → 0.19 s`)
+            - **21.5× less memory** (`1,187 MB → 55.1 MB` Peak RSS)
+            - **10,000 real HF HTML pages in `0.51 s`** (`19,571 docs/s`, `99.70%` F1 vs HF ground-truth)
+            - **0 RustSec CVEs** (`quick-xml 0.42`, `zip 9.9`), **17/17 test suites** + **2,600-case fuzzer** passing
+
+            ### Quick Install
+
+            **Python (PyPI):**
+            ```bash
+            pip install markitdown-nano-rs
+            ```
+
+            **Prebuilt CLI (macOS / Linux):**
+            ```bash
+            # Example: macOS Apple Silicon (adjust target for x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu)
+            curl -sSfL "https://github.com/Anigunda/markitdown-nano-rs/releases/download/${{ github.ref_name }}/markitdown-nano-rs-${{ github.ref_name }}-aarch64-apple-darwin.tar.gz" | tar xz
+            ./markitdown --help
+            ```
+
+            Verify checksums with `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt` on macOS).
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publishing OIDC)
+    needs: [build-wheels, build-sdist, publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: pypi-dist
+          merge-multiple: true
+
+      - name: Download sdist
+        uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: pypi-dist
+
+      - name: Publish to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist/
+          verbose: true

@@ -1,9 +1,8 @@
-name: CI & Release
+name: CI
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   schedule:
     - cron: "0 6 * * 1" # Weekly RustSec CVE audit
@@ -16,7 +15,7 @@ env:
 
 jobs:
   check:
-    name: Rust Format, Clippy & Vector/MCP Tests
+    name: Rust Format, Clippy & Vector/MCP/Fuzz Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,92 +88,3 @@ jobs:
           assert "# CI OK" in r.markdown and r.markdown == r.text_content
           print("PyO3 wheel CI verified!")
           '
-
-  release-cli:
-    name: Release CLI (${{ matrix.target }})
-    needs: [check, python-check]
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            ext: ""
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            ext: ""
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            ext: ".exe"
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p staging
-          cp "target/${{ matrix.target }}/release/markitdown" LICENSE README.md staging/
-          tar czf "markitdown-${{ matrix.target }}.tar.gz" -C staging .
-      - name: Package archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path staging | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/markitdown.exe", "LICENSE", "README.md" staging/
-          Compress-Archive -Path staging/* -DestinationPath "markitdown-${{ matrix.target }}.zip"
-      - name: Upload CLI Release asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: markitdown-${{ matrix.target }}.*
-
-  release-wheels:
-    name: Release Python Wheel (${{ matrix.target }})
-    needs: [check, python-check]
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: PyO3/maturin-action@v1
-        with:
-          working-directory: python
-          target: ${{ matrix.target }}
-          command: build
-          args: --release --out dist
-          manylinux: auto
-      - name: Upload Python Wheel Release asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: python/dist/*.whl
