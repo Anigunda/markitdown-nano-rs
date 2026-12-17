@@ -5,14 +5,16 @@ use std::path::Path;
 use base64::Engine;
 use calamine::{open_workbook_auto_from_rs, Data, Reader as CalamineReader};
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use zip::ZipArchive;
 
 use crate::detect::{
     decode_bytes, percent_decode_str, read_zip_entry_safe, ConvertOptions, DocumentConverterResult,
     MarkItDownError, Result, StreamInfo,
 };
-use crate::html::{cleanup_markdown, format_markdown_table, html_to_markdown, local_xml_name};
+use crate::html::{
+    cleanup_markdown, decode_xml_ref, format_markdown_table, html_to_markdown, local_xml_name,
+};
 
 // ============================================================================
 // DOCX Converter (pure Rust ZIP + XML + OMML LaTeX + images + tables)
@@ -30,8 +32,10 @@ pub fn convert_docx(
     let mut path_map: HashMap<String, String> = HashMap::new();
     for i in 0..archive.len() {
         if let Ok(f) = archive.by_index(i) {
-            let name = f.name().to_string();
-            path_map.insert(name.to_ascii_lowercase(), name);
+            if let Ok(name) = f.name() {
+                let name = name.into_owned();
+                path_map.insert(name.to_ascii_lowercase(), name);
+            }
         }
     }
 
@@ -102,7 +106,7 @@ fn parse_rels(xml_bytes: &[u8]) -> HashMap<String, String> {
                     let mut target = None;
                     for a in e.attributes().flatten() {
                         let k = local_xml_name(a.key.as_ref());
-                        if let Ok(v) = a.unescape_value() {
+                        if let Ok(v) = a.normalized_value(XmlVersion::Implicit1_0) {
                             if k == "Id" {
                                 id = Some(v.into_owned());
                             } else if k == "Target" {
@@ -451,12 +455,30 @@ fn parse_docx_document(
                     buf.clear();
                     continue;
                 }
+                let txt = e.xml10_content();
                 if in_instr {
-                    if let Ok(txt) = e.unescape() {
-                        fld_instr.push_str(&txt);
-                    }
+                    fld_instr.push_str(&txt);
                 } else if in_t {
-                    let txt = e.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                    if math_depth > 0 {
+                        if in_rad_deg {
+                            rad_deg_buf.push_str(&txt);
+                        } else {
+                            math_buf.push_str(&txt);
+                        }
+                    } else if in_r {
+                        r_text.push_str(&txt);
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if skip_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                let txt = decode_xml_ref(&e);
+                if in_instr {
+                    fld_instr.push_str(&txt);
+                } else if in_t {
                     if math_depth > 0 {
                         if in_rad_deg {
                             rad_deg_buf.push_str(&txt);
@@ -894,12 +916,14 @@ fn resolve_pptx_slide_order(
     let mut fallback: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(f) = archive.by_index(i) {
-            let name = f.name().to_string();
-            existing.insert(name.to_ascii_lowercase(), name.clone());
-            if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
-                if let Some(num_str) = rest.strip_suffix(".xml") {
-                    if let Ok(num) = num_str.parse::<usize>() {
-                        fallback.push((num, name));
+            if let Ok(name) = f.name() {
+                let name = name.into_owned();
+                existing.insert(name.to_ascii_lowercase(), name.clone());
+                if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+                    if let Some(num_str) = rest.strip_suffix(".xml") {
+                        if let Ok(num) = num_str.parse::<usize>() {
+                            fallback.push((num, name));
+                        }
                     }
                 }
             }
@@ -1178,9 +1202,16 @@ fn parse_pptx_slide(
                     continue;
                 }
                 if in_t {
-                    if let Ok(txt) = e.unescape() {
-                        cur_p.push_str(&txt);
-                    }
+                    cur_p.push_str(&e.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if fallback_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                if in_t {
+                    cur_p.push_str(&decode_xml_ref(&e));
                 }
             }
             Ok(Event::End(e)) => {
@@ -1330,18 +1361,17 @@ fn parse_pptx_chart(xml_bytes: &[u8]) -> String {
                 _ => {}
             },
             Ok(Event::Text(e)) if in_text => {
-                if let Ok(txt) = e.unescape() {
-                    let s = txt.trim().to_string();
-                    if !s.is_empty() {
-                        if in_title {
-                            title_parts.push(s);
-                        } else if in_tx {
-                            cur_ser_name = s;
-                        } else if in_cat && series.is_empty() {
-                            categories.push(s);
-                        } else if in_val {
-                            cur_ser_vals.push(s);
-                        }
+                let txt = e.xml10_content();
+                let s = txt.trim().to_string();
+                if !s.is_empty() {
+                    if in_title {
+                        title_parts.push(s);
+                    } else if in_tx {
+                        cur_ser_name = s;
+                    } else if in_cat && series.is_empty() {
+                        categories.push(s);
+                    } else if in_val {
+                        cur_ser_vals.push(s);
                     }
                 }
             }
@@ -1432,9 +1462,10 @@ fn parse_pptx_notes(xml: &str) -> String {
                 }
             }
             Ok(Event::Text(e)) if in_t => {
-                if let Ok(txt) = e.unescape() {
-                    cur_p.push_str(&txt);
-                }
+                cur_p.push_str(&e.xml10_content());
+            }
+            Ok(Event::GeneralRef(e)) if in_t => {
+                cur_p.push_str(&decode_xml_ref(&e));
             }
             Ok(Event::End(e)) => match local_xml_name(e.name().as_ref()).as_str() {
                 "t" => in_t = false,
@@ -1616,11 +1647,9 @@ fn parse_epub_opf(xml: &[u8]) -> EpubOpfData {
             }
             Ok(Event::Text(e)) => {
                 if let Some(tag) = &cur_meta_tag {
-                    if let Ok(t) = e.unescape() {
-                        let s = t.trim().to_string();
-                        if !s.is_empty() {
-                            meta.entry(tag.clone()).or_default().push(s);
-                        }
+                    let s = e.xml10_content().trim().to_string();
+                    if !s.is_empty() {
+                        meta.entry(tag.clone()).or_default().push(s);
                     }
                 }
             }
@@ -1708,7 +1737,7 @@ fn read_msg_prop(comp: &mut cfb::CompoundFile<Cursor<&[u8]>>, tag: &str) -> Opti
 fn attr_val(e: &quick_xml::events::BytesStart<'_>, target: &str) -> Option<String> {
     for a in e.attributes().flatten() {
         if local_xml_name(a.key.as_ref()) == target {
-            if let Ok(v) = a.unescape_value() {
+            if let Ok(v) = a.normalized_value(XmlVersion::Implicit1_0) {
                 return Some(v.into_owned());
             }
         }

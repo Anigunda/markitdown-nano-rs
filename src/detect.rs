@@ -188,7 +188,9 @@ pub fn sniff_stream_info(bytes: &[u8], base: &StreamInfo) -> StreamInfo {
             let mut names = HashSet::new();
             for i in 0..z.len().min(512) {
                 if let Ok(f) = z.by_index(i) {
-                    names.insert(f.name().to_string());
+                    if let Ok(name) = f.name() {
+                        names.insert(name.into_owned());
+                    }
                 }
             }
             if names.contains("word/document.xml")

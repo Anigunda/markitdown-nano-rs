@@ -1,7 +1,7 @@
 use base64::Engine;
 use ego_tree::NodeRef;
-use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::events::{BytesRef, Event};
+use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node, Selector};
 use std::sync::OnceLock;
@@ -611,7 +611,7 @@ pub fn convert_rss(
                 } else if in_item && name == "link" {
                     for attr in e.attributes().flatten() {
                         if local_xml_name(attr.key.as_ref()) == "href" {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0) {
                                 if cur_link.is_empty() {
                                     cur_link = v.into_owned();
                                 }
@@ -626,7 +626,7 @@ pub fn convert_rss(
                 if in_item && name == "link" {
                     for attr in e.attributes().flatten() {
                         if local_xml_name(attr.key.as_ref()) == "href" {
-                            if let Ok(v) = attr.unescape_value() {
+                            if let Ok(v) = attr.normalized_value(XmlVersion::Implicit1_0) {
                                 if cur_link.is_empty() {
                                     cur_link = v.into_owned();
                                 }
@@ -636,7 +636,22 @@ pub fn convert_rss(
                 }
             }
             Ok(Event::Text(e)) => {
-                let txt = e.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let txt = e.xml10_content();
+                append_rss_text(
+                    &stack,
+                    in_item,
+                    &txt,
+                    &mut feed_title,
+                    &mut feed_subtitle,
+                    &mut cur_title,
+                    &mut cur_date,
+                    &mut cur_link,
+                    &mut cur_desc,
+                    &mut cur_content,
+                );
+            }
+            Ok(Event::GeneralRef(e)) => {
+                let txt = decode_xml_ref(&e);
                 append_rss_text(
                     &stack,
                     in_item,
@@ -651,7 +666,7 @@ pub fn convert_rss(
                 );
             }
             Ok(Event::CData(e)) => {
-                let txt = String::from_utf8_lossy(e.as_ref()).into_owned();
+                let txt = e.xml10_content();
                 append_rss_text(
                     &stack,
                     in_item,
@@ -760,9 +775,24 @@ fn append_rss_text(
     }
 }
 
-pub fn local_xml_name(raw: &[u8]) -> String {
-    let s = String::from_utf8_lossy(raw);
-    s.rsplit(':').next().unwrap_or(&s).to_string()
+pub fn local_xml_name(raw: &str) -> String {
+    raw.rsplit(':').next().unwrap_or(raw).to_string()
+}
+
+/// Resolve XML 1.0 character references (`&#...;`) and predefined entities (`&amp;`, `&lt;`, etc.).
+pub fn decode_xml_ref(e: &BytesRef<'_>) -> String {
+    if let Ok(Some(ch)) = e.resolve_char_ref() {
+        return ch.to_string();
+    }
+    let name = e.xml10_content();
+    match name.as_ref() {
+        "amp" => "&".to_string(),
+        "lt" => "<".to_string(),
+        "gt" => ">".to_string(),
+        "quot" => "\"".to_string(),
+        "apos" => "'".to_string(),
+        other => format!("&{other};"),
+    }
 }
 
 // Keep ElementRef imported cleanly if needed later

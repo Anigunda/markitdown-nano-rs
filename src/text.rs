@@ -114,7 +114,14 @@ pub fn convert_zip(
     }
 
     let names: Vec<String> = (0..archive.len())
-        .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index(i)
+                .ok()?
+                .name()
+                .ok()
+                .map(|s| s.into_owned())
+        })
         .collect();
 
     let zip_name = info
