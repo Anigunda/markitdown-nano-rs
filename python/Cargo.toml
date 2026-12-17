@@ -1,0 +1,21 @@
+[package]
+name = "markitdown-nano-py"
+version = "0.1.0"
+edition = "2021"
+description = "Drop-in native Rust Python bindings for markitdown-nano-rs (PyO3 + Rayon, GIL-free)"
+license = "MIT"
+
+[lib]
+name = "markitdown_nano"
+crate-type = ["cdylib"]
+
+[dependencies]
+markitdown-nano-rs = { path = ".." }
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }
+rayon = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
